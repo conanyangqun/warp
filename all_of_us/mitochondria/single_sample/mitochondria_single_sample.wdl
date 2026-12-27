@@ -88,7 +88,8 @@ workflow MitochondriaSingleSample {
     }
 
     String self_ref_suffix = ".self.ref"
-
+    
+    # 提取chrM上的数据并转换为uBAM格式
     call MongoTasks_Single.MongoSubsetBamToChrMAndRevert as SubsetBamToChrMAndRevert {
         input:
             input_bam = wgs_aligned_input_bam_or_cram,
@@ -114,6 +115,7 @@ workflow MitochondriaSingleSample {
             preemptible_tries = preemptible_tries
     }
 
+    # 第1轮比对并检出变异
     call AlignAndCallR1_Single.AlignAndCallR1 as AlignAndCallR1 {
         input:
             input_bam = SubsetBamToChrMAndRevert.output_bam,
@@ -148,6 +150,7 @@ workflow MitochondriaSingleSample {
             n_cpu = n_cpu_m2_hc_lift
     }
 
+    # 创建个性化参考序列
     call ProduceSelfReferenceFiles_Single.ProduceSelfReferenceFiles as ProduceSelfRefFiles {
         input:
             sample_name = sample_name,
@@ -177,6 +180,7 @@ workflow MitochondriaSingleSample {
             preemptible_tries = preemptible_tries
     }
 
+    # 第2轮比对并检出变异
     call AlignAndCallR2_Single.AlignAndCallR2 as AlignAndCallR2 {
         input:
             unmapped_bam = SubsetBamToChrMAndRevert.unmapped_bam,

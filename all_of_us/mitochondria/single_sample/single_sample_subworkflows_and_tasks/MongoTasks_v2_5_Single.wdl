@@ -3,6 +3,7 @@ version 1.0
 # that cannot handle a lot of parallel complexity. This is obviously hard to maintain.
 # These tasks are serial combinations of more modular tasks that were located in each individual WDL.
 
+# 提取chrM上的数据并转换为uBAM格式
 task MongoSubsetBamToChrMAndRevert {
     input {
         File input_bam
@@ -376,9 +377,11 @@ task MongoProduceSelfReference {
 
         mkdir out
 
+        # 排序interval文件
         java -jar /usr/gitc/picard.jar IntervalListTools SORT=true I=~{mt_interval_list} O=internal_mt.interval_list
         java -jar /usr/gitc/picard.jar IntervalListTools SORT=true I=~{nuc_interval_list} O=internal_nuc.interval_list
 
+        # 准备mtDNA区间对应的fasta序列
         java -jar /usr/gitc/picard.jar ExtractSequences \
           INTERVAL_LIST=internal_mt.interval_list \
           R=~{mt_ref_fasta} \
@@ -386,6 +389,7 @@ task MongoProduceSelfReference {
         Rscript --vanilla ~{fa_renaming_script} mt_fasta.fasta internal_mt.interval_list FALSE mt_fasta_renamed.fasta TRUE
         samtools faidx mt_fasta_renamed.fasta
 
+        # 准备一些参数
         this_nuc_vcf="~{input_nuc_vcf}"
         this_mt_vcf="~{input_mt_vcf}"
         this_samp_name="~{sample_name}"
@@ -415,15 +419,22 @@ task MongoProduceSelfReference {
         this_vcf_filters_bgz="~{d}{this_basename}.reversed.withfilters.selfRef.homoplasmies.vcf.bgz"
         this_vcf_shifted_bgz="~{d}{this_basename}.reversed.selfRef.shifted.homoplasmies.vcf.bgz"
 
-
+        # 把mtDNA.vcf压缩并索引
         bgzip -c "~{d}{this_mt_vcf}" > input_mt_vcf.gz && tabix input_mt_vcf.gz
+        
+        # 提取AF>0.95的变异(同质性变异)
         bcftools view -Oz -i 'FORMAT/AF>0.95' input_mt_vcf.gz > "~{d}{this_filt_vcf}.gz"
         tabix "~{d}{this_filt_vcf}.gz"
         bgzip -cd "~{d}{this_filt_vcf}.gz" > "~{d}{this_filt_vcf}"
-
-
+        
+        # 分别检查mtDNA-vcf/nuc-vcf是否存在重叠的变异
+        # 输出mtDNA-vcf中的重叠变异
+        # TODO: 考虑用python实现
         Rscript --vanilla ~{check_hom_overlap_script} "~{d}{this_sample}" "~{d}{this_filt_vcf}" "~{d}{this_nuc_vcf}" FALSE
         bgzip -c "overlapping_variants_to_remove.vcf" > mt_overlaps_rm.vcf.gz && tabix mt_overlaps_rm.vcf.gz
+
+        # 检查重叠变异与mtDNA同质性变异的重叠情况
+        # 多个QC
         bcftools isec "~{d}{this_filt_vcf}.gz" mt_overlaps_rm.vcf.gz -p output_isec
         export private_to_rem=$(cat ./output_isec/0001.vcf | grep ^chr | wc -l | sed 's/^ *//g')
         if [ $private_to_rem -ne 0 ]; then
@@ -442,8 +453,14 @@ task MongoProduceSelfReference {
           echo "ERROR: New VCF should be smaller than old VCF by the exact number of records for removal."
           exit 1;
         fi
+
+        # 对于mt-vcf中的非重叠变异，再次检查其重叠情况
         Rscript --vanilla ~{check_hom_overlap_script} "temp" "output_isec/0000.vcf" "~{d}{this_nuc_vcf}" TRUE
+
+        # 清理中间文件
         rm "~{d}{this_filt_vcf}.gz" "~{d}{this_filt_vcf}" "~{d}{this_filt_vcf}.gz.tbi" mt_overlaps_rm.vcf.gz mt_overlaps_rm.vcf.gz.tbi overlapping_variants_to_remove.vcf
+        
+        # 准备mtDNA同质变异vcf(非重叠)
         cp "output_isec/0000.vcf" "~{d}{this_filt_vcf}"
         bgzip -c "~{d}{this_filt_vcf}" > "~{d}{this_filt_vcf}".gz && tabix "~{d}{this_filt_vcf}".gz
         rm -rf output_isec
