@@ -465,18 +465,29 @@ task MongoProduceSelfReference {
         bgzip -c "~{d}{this_filt_vcf}" > "~{d}{this_filt_vcf}".gz && tabix "~{d}{this_filt_vcf}".gz
         rm -rf output_isec
 
-
+        # 基于mtDNA同质变异创建一致性序列
         bcftools consensus -f mt_fasta_renamed.fasta -o mt_fasta_lifted.fasta -c "~{d}{this_mt_chain}" "~{d}{this_filt_vcf}.gz"
+
+        # 将fasta序列的头由坐标映射回区间
         Rscript --vanilla ~{fa_renaming_script} mt_fasta_lifted.fasta internal_mt.interval_list TRUE "~{d}{this_mt_fasta}" TRUE
+
+        # 创建fasta序列字典
         java -Xmx1000m -jar /usr/gitc/picard.jar \
           CreateSequenceDictionary \
           REFERENCE="~{d}{this_mt_fasta}" \
           OUTPUT="~{d}{this_basename}.dict"
+        
+        # 创建索引
         samtools faidx "~{d}{this_mt_fasta}"
 
+        # 提取不符合要求的NUC区变异
         Rscript --vanilla ~{variant_bounds_script} "~{d}{this_nuc_vcf}" internal_nuc.interval_list rejected_nuc.vcf
+
+        # vcf格式转换
         bgzip -c "~{d}{this_nuc_vcf}" > input_nuc_vcf.gz && tabix input_nuc_vcf.gz
         bgzip -c rejected_nuc.vcf > rejected_nuc.vcf.gz && tabix rejected_nuc.vcf.gz
+
+        # 检查nuc-vcf与需要移除的变异的重叠情况
         bcftools isec -p intersected_vcfs -Ov input_nuc_vcf.gz rejected_nuc.vcf.gz
         export private_to_rej=$(cat ./intersected_vcfs/0001.vcf | grep ^chr | wc -l | sed 's/^ *//g')
         if [ $private_to_rej -ne 0 ]; then
@@ -484,16 +495,20 @@ task MongoProduceSelfReference {
           exit 1;
         fi
         cat ./intersected_vcfs/0002.vcf | grep ^chr | wc -l | sed 's/^ *//g' > "~{d}{this_sample}.nuc.removed.txt"
-
+        
+        # 提取NUC区域的fasta序列
         java -jar /usr/gitc/picard.jar ExtractSequences \
           INTERVAL_LIST=internal_nuc.interval_list \
           R=~{ref_fasta} \
           O=nuc_fasta.fasta
+        
         Rscript --vanilla ~{fa_renaming_script} nuc_fasta.fasta internal_nuc.interval_list FALSE nuc_fasta_renamed.fasta FALSE
         samtools faidx nuc_fasta_renamed.fasta
-        bgzip -c ./intersected_vcfs/0000.vcf > filtered_nuc_vcf.gz && tabix filtered_nuc_vcf.gz
+        bgzip -c ./intersected_vcfs/0000.vcf > filtered_nuc_vcf.gz && tabix filtered_nuc_vcf.gz # NUC区通过过滤的变异
         bcftools consensus -f nuc_fasta_renamed.fasta -o nuc_fasta_lifted.fasta -c "~{d}{this_nuc_chain}" filtered_nuc_vcf.gz
         Rscript --vanilla ~{fa_renaming_script} nuc_fasta_lifted.fasta internal_nuc.interval_list TRUE "~{d}{this_nuc_only_fasta}" FALSE
+
+        # 合并mtDNA/NUC区域的参考基因组序列
         cat "~{d}{this_nuc_only_fasta}" "~{d}{this_mt_fasta}" > "~{d}{this_nuc_mt_fasta}"
         #/usr/gitc/bwa index ~{d}{this_nuc_mt_fasta}
         java -Xmx1000m -jar /usr/gitc/picard.jar \
@@ -502,12 +517,14 @@ task MongoProduceSelfReference {
           OUTPUT="~{d}{this_basename_both}.dict"
         samtools faidx "~{d}{this_nuc_mt_fasta}"
 
+        # 创建NUC区域个性化参考序列的索引
         java -Xmx1000m -jar /usr/gitc/picard.jar \
           CreateSequenceDictionary \
           REFERENCE="~{d}{this_nuc_only_fasta}" \
           OUTPUT="~{d}{this_basename_nuc}.dict"
         samtools faidx "~{d}{this_nuc_only_fasta}"
 
+        # 移动参考序列
         echo "Now shifting the reference..."
         R --vanilla <<CODE
           full_fasta <- readLines("~{d}{this_mt_fasta}")
@@ -531,6 +548,7 @@ task MongoProduceSelfReference {
           writeLines(c(sec1_f, total_len-n_shift, '', sec2_f, n_shift, ''), "~{d}{this_chain_fwd_shifted}")
         CODE
 
+        # 合并mtDNA移动后与NUC区域的序列
         cat "~{d}{this_fasta_shifted}" "~{d}{this_nuc_only_fasta}" > "~{d}{this_fasta_cat_shifted}"
 
         #/usr/gitc/bwa index ~{d}{this_fasta_cat_shifted}
@@ -546,6 +564,7 @@ task MongoProduceSelfReference {
           OUTPUT="~{d}{this_shifted_basename}.dict"
         samtools faidx "~{d}{this_fasta_shifted}"
 
+        # 调整MT的interval为全长
         echo "Now adjusting the MT interval list..."
         R --vanilla <<CODE
           intervals <- readLines("~{mt_interval_list}")
@@ -558,6 +577,7 @@ task MongoProduceSelfReference {
           writeLines(new_intervals, "~{d}{this_mt_intervals}")
         CODE
 
+        # 调整非控制区域区间
         echo "Now shifting the noncontrol region..."
         java -jar /usr/gitc/picard.jar LiftOverIntervalList \
           I="~{non_control_region_interval_list}" \
@@ -565,6 +585,7 @@ task MongoProduceSelfReference {
           SD="~{d}{this_basename}.dict" \
           CHAIN="~{d}{this_mt_chain}"
 
+        # 移动控制区
         echo "Now shifting the control region..."
         R --vanilla <<CODE
           full_intervals <- readLines("~{d}{this_nonctrl_interval}")
@@ -589,6 +610,7 @@ task MongoProduceSelfReference {
           writeLines(out_intervals, "~{d}{this_ctrl_interval}")
         CODE
 
+        # 用hail左变异坐标liftover
         echo "Now making force call variants..."
         python3.7 <<CODE
         import hail as hl

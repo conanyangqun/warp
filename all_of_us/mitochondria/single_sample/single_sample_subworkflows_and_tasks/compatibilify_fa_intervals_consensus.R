@@ -18,6 +18,7 @@
 #
 args = commandArgs(trailingOnly=TRUE)
 
+# 构建chr:from-to到interval_name的映射
 generate_map <- function(interval, map_back) {
   # Generates a map between interval names and chr:from-to formatted names.
   # If map_back is enabled, the outputted vector maps from chr:from-to to names.
@@ -63,6 +64,7 @@ interval <- readLines(args[2])
 interval <- interval[grep('^@',interval, invert=T)]
 
 if(length(fast) == 0) {
+  # fasta文件为空
   print('FASTA is empty.')
   if(length(interval) != 0) {
     stop('ERROR: cannot have an empty fasta with a nonempty interval.')
@@ -72,6 +74,7 @@ if(length(fast) == 0) {
   }
   writeLines(fast, args[4])
 } else {
+  # fasta文件非空
   if(args[5]) {
     # If MITOMODE is enabled, validates the provided interval.
     tf_chr <- sapply(strsplit(interval, '\t'), function(x)x[1] == 'chrM')
