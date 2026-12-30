@@ -93,6 +93,7 @@ workflow ProduceSelfReferenceFiles {
             preemptible_tries = preemptible_tries
     }
 
+    # 将mtDNA黑名单bed文件的坐标转换为个性化参考基因组坐标
     call MongoTasks_Single.MongoChainSwapLiftoverBed as ChainSwapLiftoverBed {
         input:
             source_chain = ProduceSelfReference.grch38_to_self_chain,
@@ -106,22 +107,27 @@ workflow ProduceSelfReferenceFiles {
     }
 
     if (compute_numt_coverage) {
+        # 计算NUMC的覆盖度
+        
+        # 创建自参考序列的NUC区间文件
         call CreateSpanIntervalsWithDict as LiftOverNucReference {
             input:
                 input_intervals = nuc_interval_list,
-                target_dict = ProduceSelfReference.self_cat_dict,
+                target_dict = ProduceSelfReference.self_cat_dict, # 自参考
                 intertext = '.nuc',
                 preemptible_tries = preemptible_tries
         }
 
+        # 创建移位自参考序列的NUC区间文件
         call CreateSpanIntervalsWithDict as LiftOverNucReferenceShifted {
             input:
                 input_intervals = nuc_interval_list,
-                target_dict = ProduceSelfReference.self_shifted_cat_dict,
+                target_dict = ProduceSelfReference.self_shifted_cat_dict, # 移位自参考
                 intertext = '.nuc.shifted',
                 preemptible_tries = preemptible_tries
         }
 
+        # 创建自参考到GRCh38的NUC区链文件
         call LiftoverTools_Single.ChainSwap as SelfToRefNucLiftoverChain {
             input:
                 source_chain = ProduceSelfReference.grch38_to_self_nuc_chain,
@@ -131,6 +137,7 @@ workflow ProduceSelfReferenceFiles {
                 preemptible_tries = preemptible_tries
         }
 
+        # 修正链文件的区间名并将区间坐标调整为0开头
         call MoveChainToZero {
             input:
                 source_chain = SelfToRefNucLiftoverChain.chain,
@@ -183,6 +190,7 @@ workflow ProduceSelfReferenceFiles {
     }
 }
 
+# 基于目标参考的dict修正interval文件
 task CreateSpanIntervalsWithDict {
     input {
         File input_intervals
@@ -221,6 +229,9 @@ task CreateSpanIntervalsWithDict {
     }
 }
 
+# 基于interval修改chain中的区间名称
+# 并将区间的坐标修改为0开始
+# 其余行不变
 task MoveChainToZero {
     input {
         File source_chain

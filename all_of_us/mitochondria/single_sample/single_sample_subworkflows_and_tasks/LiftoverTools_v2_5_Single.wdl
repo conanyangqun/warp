@@ -1,5 +1,6 @@
 version 1.0
 
+# 生成反向的链文件
 task ChainSwap {
     # a shortcut method (that may be better behaved) which simply swaps reference and target
     input {
