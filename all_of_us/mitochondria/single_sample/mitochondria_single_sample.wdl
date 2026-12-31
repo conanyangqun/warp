@@ -180,7 +180,7 @@ workflow MitochondriaSingleSample {
             preemptible_tries = preemptible_tries
     }
 
-    # 第2轮比对并检出变异
+    # 第2轮比对并检出变异(基于自参考序列)
     call AlignAndCallR2_Single.AlignAndCallR2 as AlignAndCallR2 {
         input:
             unmapped_bam = SubsetBamToChrMAndRevert.unmapped_bam,
@@ -201,7 +201,7 @@ workflow MitochondriaSingleSample {
             self_shifted_cat = ProduceSelfRefFiles.mt_andNuc_shifted_self,
             self_shifted_cat_index = ProduceSelfRefFiles.mt_andNuc_shifted_self_index,
             self_shifted_cat_dict = ProduceSelfRefFiles.mt_andNuc_shifted_self_dict,
-            shift_back_chain = ProduceSelfRefFiles.self_shift_back_chain,
+            shift_back_chain = ProduceSelfRefFiles.self_shift_back_chain, # 自参考移位到自参考的链
 
             force_call_vcf = ProduceSelfRefFiles.force_call_vcf,
             force_call_vcf_idx = ProduceSelfRefFiles.force_call_vcf_idx,

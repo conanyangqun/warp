@@ -70,29 +70,35 @@ workflow AlignAndCallR2 {
     parameter_meta {
         unmapped_bam: "Unmapped and subset bam, optionally with original alignment (OA) tag"
     }
-
+    
+    # 比对并统计
     call MongoTasks_Single.MongoAlignToMtRegShiftedAndMetrics as AlignToMtRegShiftedAndMetrics {
         input:
             input_bam = unmapped_bam,
             sample_base_name = sample_name,
             suffix = suffix,
 
+            # 自参考mt序列
             mt = mt_self,
             mt_index = mt_self_index,
             mt_dict = mt_self_dict,
 
+            # 自参考mt+NUC序列
             mt_cat = self_cat,
             mt_cat_index = self_cat_index,
             mt_cat_dict = self_cat_dict,
 
+            # 自参考移位后mt序列
             mt_shifted = mt_self_shifted,
             mt_shifted_index = mt_self_shifted_index,
             mt_shifted_dict = mt_self_shifted_dict,
 
+            # 自参考移位后mt+NUC序列
             mt_shifted_cat = self_shifted_cat,
             mt_shifted_cat_index = self_shifted_cat_index,
             mt_shifted_cat_dict = self_shifted_cat_dict,
 
+            # mt区间
             mt_interval_list = mt_interval_list,
 
             read_length = max_read_length,
@@ -104,6 +110,7 @@ workflow AlignAndCallR2 {
 
     Int M2_mem = if AlignToMtRegShiftedAndMetrics.mean_coverage > 25000 then 14 else 7
 
+    # 检查变异
     call MongoTasks_Single.MongoCallMtAndShifted as CallMtAndShifted {
         input:
             sample_base_name = sample_name,
@@ -139,6 +146,7 @@ workflow AlignAndCallR2 {
             n_cpu = n_cpu
     }
 
+    # 合并检出结果
     call MongoTasks_Single.MongoLiftoverCombineMergeFilterContamSplit as LiftoverCombineMergeFilterContamSplit {
         input:
             sample_base_name = sample_name,

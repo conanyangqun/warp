@@ -1358,6 +1358,7 @@ task MongoM2FilterContaminationSplit {
     }
 }
 
+# 比对并统计
 task MongoAlignToMtRegShiftedAndMetrics {
     input {
         File input_bam
@@ -1429,7 +1430,11 @@ task MongoAlignToMtRegShiftedAndMetrics {
 
         # set the bash variable needed for the command-line
         /usr/gitc/bwa index "~{d}{this_mt_cat_fasta}"
+
         bash_ref_fasta="~{d}{this_mt_cat_fasta}"
+
+        # uBAM到fastq, 比对, 合并
+        # 参考为自参考mt+NUC
         java -Xms5000m -jar /usr/gitc/picard.jar \
           SamToFastq \
           INPUT="~{d}{this_bam}" \
@@ -1466,6 +1471,7 @@ task MongoAlignToMtRegShiftedAndMetrics {
           UNMAP_CONTAMINANT_READS=true \
           ADD_PG_TAG_TO_READS=false
 
+        # 标记冗余
         java -Xms5000m -jar /usr/gitc/picard.jar \
           MarkDuplicates \
           INPUT=mba.bam \
@@ -1478,6 +1484,7 @@ task MongoAlignToMtRegShiftedAndMetrics {
           CLEAR_DT="false" \
           ADD_PG_TAG_TO_READS=false
 
+        # 坐标排序
         java -Xms5000m -jar /usr/gitc/picard.jar \
           SortSam \
           INPUT=md.bam \
@@ -1487,6 +1494,7 @@ task MongoAlignToMtRegShiftedAndMetrics {
           MAX_RECORDS_IN_RAM=300000
 
         # now we have to subset to mito and update sequence dictionary
+        # 提取自参考mt区域的比对结果
         java -Xms5000m -jar /usr/gitc/picard.jar \
           ReorderSam \
           I="~{d}{this_output_bam_basename}_pre_mt_filt.bam" \
@@ -1496,6 +1504,8 @@ task MongoAlignToMtRegShiftedAndMetrics {
           CREATE_INDEX=true
 
         echo "Now starting on shifted..."
+        # 重复比对过程
+        # 参考为自参考移位后的mt+NUC区
         # set the bash variable needed for the command-line
         /usr/gitc/bwa index "~{d}{this_mt_shifted_cat_fasta}"
         bash_ref_fasta="~{d}{this_mt_shifted_cat_fasta}"
@@ -1565,6 +1575,7 @@ task MongoAlignToMtRegShiftedAndMetrics {
           CREATE_INDEX=true
 
         echo "Now collecting wgs metrics..."
+        # 统计自参考mt区域的QC
         java -Xms5000m -jar /usr/gitc/picard.jar \
           CollectWgsMetrics \
           INPUT="~{d}{this_output_bam_basename}.bam" \
@@ -1578,6 +1589,7 @@ task MongoAlignToMtRegShiftedAndMetrics {
           INCLUDE_BQ_HISTOGRAM=true \
           THEORETICAL_SENSITIVITY_OUTPUT="~{d}{this_sample}_r2_wgs_theoretical_sensitivity.txt"
 
+        # R脚本抽取覆盖度平均值和中值
         R --vanilla <<CODE
           df = read.table("~{d}{this_sample}_r2_wgs_metrics.txt",skip=6,header=TRUE,stringsAsFactors=FALSE,sep='\t',nrows=1)
           write.table(floor(df[,"MEAN_COVERAGE"]), "~{d}{this_sample}_r2_mean_coverage.txt", quote=F, col.names=F, row.names=F)
@@ -1613,6 +1625,7 @@ task MongoAlignToMtRegShiftedAndMetrics {
     }
 }
 
+# 检出变异
 task MongoCallMtAndShifted {
     input {
         String sample_base_name
@@ -1694,8 +1707,10 @@ task MongoCallMtAndShifted {
         echo "Obtaining force calls for specified VCF: ~{d}{this_force_vcf}"
 
         # Fix for DNANexus weirdness
+        # 创建VCF的索引
         gatk IndexFeatureFile -I "~{d}{this_force_vcf}"
 
+        # 用自参考mt区作为参考序列，mutect2检出除控制区外的所有mt变异
         gatk --java-options "-Xmx~{command_mem}m" Mutect2 \
           -R "~{d}{this_self_fasta}" \
           -I "~{d}{this_bam}" \
@@ -1716,6 +1731,7 @@ task MongoCallMtAndShifted {
         # Fix for DNANexus weirdness
         gatk IndexFeatureFile -I "~{d}{this_shifted_force_vcf}"
 
+        # 用自参考移位后的mt区作为参考序列，mutect2检出控制区内的mt变异
         gatk --java-options "-Xmx~{command_mem}m" Mutect2 \
           -R "~{d}{this_self_shifted_fasta}" \
           -I "~{d}{this_shifted_bam}" \
@@ -1752,6 +1768,7 @@ task MongoCallMtAndShifted {
     }
 }
 
+# 合并控制区和非控制区变异结果
 task MongoLiftoverCombineMergeFilterContamSplit {
     input {
         String sample_base_name
@@ -1809,6 +1826,7 @@ task MongoLiftoverCombineMergeFilterContamSplit {
     #  arr_verifybam_contamination=$(printf '0.0 %.0s' {1..~{length([sample_base_name])}})
     #fi
     # Note that the perl below removes the ##contig=chrM style line from the file
+
     command<<<
         set -e
 
@@ -1830,6 +1848,7 @@ task MongoLiftoverCombineMergeFilterContamSplit {
         this_contam_major="~{contamination_major}"
         this_contam_minor="~{contamination_minor}"
 
+        # 计算单倍体污染率
         if [[ "~{d}{this_has_contam}" == 'YES' ]]; then
           if (( $(echo "~{d}{this_contam_major} == 0.0"|bc -l) )); then
             this_hc_contamination="~{d}{this_contam_minor}"
@@ -1840,8 +1859,10 @@ task MongoLiftoverCombineMergeFilterContamSplit {
           this_hc_contamination=0.0
         fi
 
+        # 输出计算的单倍型污染率
         echo "~{d}{this_hc_contamination}" > "~{d}{this_sample}.r2.hc_contam.txt"
 
+        # 单倍型污染率与veribybam取最大值
         if (( $(echo "~{d}{this_verifybam} > ~{d}{this_hc_contamination}"|bc -l) )); then
           this_max_contamination="~{d}{this_verifybam}"
         else
@@ -1853,6 +1874,7 @@ task MongoLiftoverCombineMergeFilterContamSplit {
         this_basename_raw="~{d}{this_sample}.raw"
         touch "~{d}{this_sample}.merge.bamout.bam"
 
+        # 将控制区变异VCF移动会自参考的坐标
         gatk LiftoverVcf \
           -I "~{d}{this_shifted_vcf}" \
           -O "~{d}{this_basename_raw}.shifted_back.vcf" \
@@ -1860,20 +1882,26 @@ task MongoLiftoverCombineMergeFilterContamSplit {
           -CHAIN "~{d}{this_shiftback_chain}" \
           -REJECT "~{d}{this_basename_raw}.rejected.vcf"
 
+        # 准备头文件
+        # 过滤掉不以chrM开头的contig后输出所有内容
         cat "~{d}{this_nonshifted_vcf}" | perl -ne 'print unless /^##contig=<ID=(?!chrM)/' > chrMFiltVCF.vcf
 
+        # 合并两个文件
         gatk MergeVcfs \
           -I "~{d}{this_basename_raw}.shifted_back.vcf" \
           -I chrMFiltVCF.vcf \
           -O "~{d}{this_basename_raw}.merged.vcf"
 
+        # 统计无法移动的自参考上的变异数量
         cat "~{d}{this_basename_raw}.rejected.vcf" | grep ^chrM | wc -l > "~{d}{this_sample}.n_failed_vars.txt"
 
+        # 合并两个统计结果
         gatk MergeMutectStats \
           --stats "~{d}{this_shifted_stats}" \
           --stats "~{d}{this_nonshifted_stats}" \
           -O "~{d}{this_basename_raw}.combined.stats"
 
+        # 基于等位基因数目、vaf、污染阈值等过滤变异
         echo "Now filtering contamination..."
         gatk --java-options "-Xmx1000m" FilterMutectCalls -V "~{d}{this_basename_raw}.merged.vcf" \
           -R "~{d}{this_ref_fasta}" \
@@ -1888,12 +1916,14 @@ task MongoLiftoverCombineMergeFilterContamSplit {
 
         gatk IndexFeatureFile -I "~{d}{this_blacklisted}"
 
+        # 基于黑名单过滤变异
         gatk --java-options "-Xmx1000m" VariantFiltration -V filtered.vcf \
           -O "~{d}{this_sample}.vcf" \
           --apply-allele-specific-filters \
           --mask-name 'blacklisted_site' \
           --mask "~{d}{this_blacklisted}"
 
+        # 拆分多等位基因
         echo "Now splitting multi-allelics..."
         gatk --java-options "-Xmx1000m" LeftAlignAndTrimVariants \
           -R "~{d}{this_ref_fasta}" \
@@ -1991,6 +2021,7 @@ task MongoLiftoverVCFAndGetCoverage {
         this_basename="~{d}{this_sample}~{self_suffix}.split"
         this_logging="~{d}{this_basename}_fix_liftover.log"
 
+        # 分析自参考mt-vcf与强制检出vcf(?)的重叠情况
         bgzip -c "~{d}{this_self_ref_vcf}" > "~{d}{this_self_ref_vcf}.bgz" && tabix "~{d}{this_self_ref_vcf}.bgz"
         tabix "~{d}{this_rev_hom_ref_vcf}"
         bcftools isec -p intersected_vcfs -Ov "~{d}{this_self_ref_vcf}.bgz" "~{d}{this_rev_hom_ref_vcf}"
@@ -2001,7 +2032,8 @@ task MongoLiftoverVCFAndGetCoverage {
           echo "ERROR: There should not be any variants private to the reversed hom ref VCF."
           exit 1;
         fi
-
+        
+        # 将自参考mt-vcf移动回GRCh38参考坐标系下
         java -jar /usr/gitc/picard.jar LiftoverVcf \
           I=./intersected_vcfs/0000.vcf \
           O="~{d}{this_basename}.selfToRef.pre.vcf" \
@@ -2009,11 +2041,13 @@ task MongoLiftoverVCFAndGetCoverage {
           CHAIN="~{d}{this_self_to_ref_chain}" \
           REJECT="~{d}{this_basename}.selfToRef.rejected.pre.vcf"
 
+        # 合并未检出的mt变异与未移动回GRCh38参考下的变异
         java -jar /usr/gitc/picard.jar MergeVcfs \
           I="~{d}{this_basename}.selfToRef.rejected.pre.vcf" \
           I=./intersected_vcfs/0002.vcf \
           O="~{d}{this_basename}.selfToRef.rejected.vcf"
 
+        # 第1轮比对检出的mt同质变异与自参考mt-vcf的重叠情况
         sed -e 's/^chr//' "~{d}{this_ref_filtered_vcf}" \
           | awk '{OFS="\t"; if (!/^#/){print $1,$2-(length($4)>1 ? 0 : 1),$2-1+length($4),$4"/"$5,"+",length($4),length($5)}}' > filtered.bed
         sed -e 's/^chr//' "~{d}{this_basename}.selfToRef.pre.vcf" \
