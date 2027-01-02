@@ -67,11 +67,13 @@ task MongoSubsetBamToChrMAndRevert {
         this_bai="~{select_first([input_bai, appended_bam])}"
         this_sample=out/"~{sample_name}"
 
+        # 从客户的GCP项目下载bam文件
         ~{if force_manual_download then "gsutil " + requester_pays_prefix + " cp ~{d}{this_bam} bamfile.cram" else ""}
         ~{if force_manual_download then "gsutil " + requester_pays_prefix + " cp ~{d}{this_bai} bamfile.cram.crai" else ""}
         ~{if force_manual_download then "this_bam=bamfile.cram" else ""}
         ~{if force_manual_download then "this_bai=bamfile.cram.crai" else ""}
 
+        # 提取指定区域的数据
         gatk --java-options "-Xmx~{command_mem}m" PrintReads \
           ~{"-R " + ref_fasta} \
           ~{"-L " + mt_interval_list} \
@@ -85,6 +87,7 @@ task MongoSubsetBamToChrMAndRevert {
 
         echo "Now removing mapping..."
         set +e
+        # 验证bam文件
         gatk --java-options "-Xmx~{command_mem}m" ValidateSamFile \
           -INPUT "~{d}{this_sample}.bam" \
           -O output.txt \
@@ -96,15 +99,20 @@ task MongoSubsetBamToChrMAndRevert {
           sed -e 's/ERROR::MATE_NOT_FOUND:Read name //g' | \
           sed -e 's/, Mate not found for paired read//g' > read_list.txt
         cat read_list.txt | wc -l | sed 's/^ *//g' > "~{d}{this_sample}.ct_failed.txt"
+
         if [[ $(tr -d "\r\n" < read_list.txt|wc -c) -eq 0 ]]; then
+          # 没有其他错误
           cp "~{d}{this_sample}.bam" rescued.bam
         else
+          # 过滤掉存在其他错误的reads
           gatk --java-options "-Xmx~{command_mem}m" FilterSamReads \
             -I "~{d}{this_sample}.bam" \
             -O rescued.bam \
             -READ_LIST_FILE read_list.txt \
             -FILTER excludeReadList
         fi
+
+        # 将bam转换为uBAM
         gatk --java-options "-Xmx~{command_mem}m" RevertSam \
           -INPUT rescued.bam \
           -OUTPUT_BY_READGROUP false \
@@ -115,6 +123,7 @@ task MongoSubsetBamToChrMAndRevert {
           -SORT_ORDER queryname \
           -RESTORE_ORIGINAL_QUALITIES false ~{skip_hardclip_str}
 
+        # QC
         set -e
         echo "Now getting WGS metrics on the subsetted bam..."
         gatk --java-options "-Xmx~{command_mem}m" CollectWgsMetrics \
@@ -135,6 +144,7 @@ task MongoSubsetBamToChrMAndRevert {
           write.table(df[,"MEDIAN_COVERAGE"], "~{d}{this_sample}.median_coverage.txt", quote=F, col.names=F, row.names=F)
         CODE
 
+        # 标记冗余
         echo "Now preprocessing subsetted bam..."
         gatk --java-options "-Xmx~{command_mem}m" MarkDuplicates \
           INPUT="~{d}{this_sample}.bam" \
@@ -147,6 +157,7 @@ task MongoSubsetBamToChrMAndRevert {
           CLEAR_DT="false" \
           ADD_PG_TAG_TO_READS=false
 
+        # 坐标排序
         gatk --java-options "-Xmx~{command_mem}m" SortSam \
           INPUT=md.bam \
           OUTPUT="~{d}{this_sample}.proc.bam" \
@@ -777,6 +788,7 @@ task MongoChainSwapLiftoverBed {
     }
 }
 
+# HC检出变异
 task MongoHC {
     input {
         File ref_fasta
@@ -833,6 +845,7 @@ task MongoHC {
 
         if [[ ~{make_bamout} == 'true' ]]; then bamoutstr="--bam-output ~{d}{this_basename}.bamout.bam"; else bamoutstr=""; fi
 
+        # HC检出变异
         gatk --java-options "-Xmx~{command_mem}m" HaplotypeCaller \
           -R ~{ref_fasta} \
           -I ~{input_bam} \
@@ -848,6 +861,7 @@ task MongoHC {
           -GQB 10 -GQB 20 -GQB 30 -GQB 40 -GQB 50 -GQB 60 -GQB 70 -GQB 80 -GQB 90 ~{d}{bamoutstr}
 
         echo "Now applying hard filters..."
+        # 分别对SNP、Indels执行Hard Filter
         gatk --java-options "-Xmx~{command_mem}m" SelectVariants -V "~{d}{this_basename}.raw.vcf" -select-type SNP -O snps.vcf
         gatk --java-options "-Xmx~{command_mem}m" VariantFiltration -V snps.vcf \
           -R ~{ref_fasta} \
@@ -878,6 +892,7 @@ task MongoHC {
 
         gatk --java-options "-Xmx~{command_mem}m" MergeVcfs -I snps_filtered.vcf -I indels_filtered.vcf -O "~{d}{this_basename}.vcf"
 
+        # 去除未通过过滤的变异
         echo "Now filtering VCF..."
         gatk --java-options "-Xmx~{command_mem}m" SelectVariants \
           -V "~{d}{this_basename}.vcf" \
@@ -886,8 +901,10 @@ task MongoHC {
           --exclude-non-variants \
           -O "~{d}{this_basename}.pass.vcf"
 
+        # QC
         gatk --java-options "-Xmx~{command_mem}m" CountVariants -V $this_basename.pass.vcf | tail -n1 > "~{d}{this_basename}.passvars.txt"
 
+        # 拆分多等位基因位点
         echo "Now splitting multi-allelics..."
         gatk --java-options "-Xmx~{command_mem}m" LeftAlignAndTrimVariants \
           -R ~{ref_fasta} \
@@ -920,6 +937,8 @@ task MongoHC {
     }
 }
 
+# Mutect2检出NUC的变异
+# 此task在输入参数上存在问题,需要进一步优化 e.g. 黑名单文件为可选,但是不提供会导致任务失败
 task MongoNucM2 {
     input {
         File ref_fasta
@@ -1000,6 +1019,7 @@ task MongoNucM2 {
         touch "~{d}{bamoutfile}"
         if [[ ~{make_bamout} == 'true' ]]; then bamoutstr="--bam-output ~{d}{bamoutfile}"; else bamoutstr=""; fi
 
+        # mutect2检出变异
         gatk --java-options "-Xmx~{command_mem}m" Mutect2 \
           -R ~{ref_fasta} \
           -I "~{d}{this_bam}" \
@@ -1011,6 +1031,7 @@ task MongoNucM2 {
           --max-reads-per-alignment-start ~{max_reads_per_alignment_start} \
           --max-mnp-distance 0 ~{d}{bamoutstr}
 
+        # 过滤变异
         echo "Now filtering..."
         gatk --java-options "-Xmx~{command_mem}m" FilterMutectCalls -V "~{d}{this_basename}.raw.vcf" \
           -R ~{ref_fasta} \
@@ -1024,19 +1045,23 @@ task MongoNucM2 {
 
         ~{"gatk IndexFeatureFile -I " + blacklisted_sites}
 
+        # 黑名单过滤
         gatk --java-options "-Xmx~{command_mem}m" VariantFiltration -V filtered.vcf \
           -O "~{d}{this_basename}.vcf" \
           --apply-allele-specific-filters \
           ~{"--mask-name 'blacklisted_site' --mask " + blacklisted_sites}
 
+        # 选择通过过滤的变异
         echo "Now filtering VCF..."
         gatk --java-options "-Xmx~{command_mem}m" SelectVariants \
           -V "~{d}{this_basename}.vcf" \
           --exclude-filtered \
           -O "~{d}{this_basename}.pass.vcf"
 
+        # 变异QC
         gatk CountVariants -V "~{d}{this_basename}.pass.vcf" | tail -n1 > "~{d}{this_basename}.passvars.txt"
 
+        # 拆分多等位基因位点
         echo "Now splitting..."
         gatk --java-options "-Xmx~{command_mem}m" LeftAlignAndTrimVariants \
           -R ~{ref_fasta} \
@@ -1072,6 +1097,7 @@ task MongoNucM2 {
     }
 }
 
+# Mutect2检出mtDNA的变异
 task MongoRunM2InitialFilterSplit {
     # intended for use prior to contamination (e.g., assumes mtDNA, no contamination)
     input {
@@ -1147,6 +1173,7 @@ task MongoRunM2InitialFilterSplit {
         touch "~{d}{bamoutfile}"
         if [[ ~{make_bamout} == 'true' ]]; then bamoutstr="--bam-output ~{d}{bamoutfile}"; else bamoutstr=""; fi
 
+        # mutect2检出变异
         gatk --java-options "-Xmx~{command_mem}m" Mutect2 \
           -R ~{ref_fasta} \
           -I ~{input_bam} \
@@ -1160,6 +1187,7 @@ task MongoRunM2InitialFilterSplit {
           --max-reads-per-alignment-start ~{max_reads_per_alignment_start} \
           --max-mnp-distance 0 ~{d}{bamoutstr}
 
+        # 过滤变异
         echo "Now running filtering..."
         gatk --java-options "-Xmx~{command_mem}m" FilterMutectCalls -V "~{d}{this_basename}.raw.vcf" \
           -R ~{ref_fasta} \
@@ -1173,12 +1201,13 @@ task MongoRunM2InitialFilterSplit {
           --contamination-estimate "~{d}{this_contamination}"
 
         ~{"gatk IndexFeatureFile -I " + blacklisted_sites}
-
+        # 黑名单过滤变异
         gatk --java-options "-Xmx~{command_mem}m" VariantFiltration -V filtered.vcf \
           -O "~{d}{this_basename}.filtered.vcf" \
           --apply-allele-specific-filters \
           ~{"--mask-name 'blacklisted_site' --mask " + blacklisted_sites}
 
+        # 拆多等位基因
         echo "Now splitting multi-allelics..."
         gatk --java-options "-Xmx~{command_mem}m" LeftAlignAndTrimVariants \
           -R ~{ref_fasta} \
@@ -1188,6 +1217,7 @@ task MongoRunM2InitialFilterSplit {
           --dont-trim-alleles \
           --keep-original-ac
 
+        # 选择通过过滤的变异
         gatk --java-options "-Xmx~{command_mem}m" SelectVariants \
           -V split.vcf \
           -O "~{d}{this_basename}.splitAndPassOnly.vcf" \
@@ -1213,6 +1243,7 @@ task MongoRunM2InitialFilterSplit {
     }
 }
 
+# 基于污染水平过滤mtDNA变异
 task MongoM2FilterContaminationSplit {
     input {
         File raw_vcf
@@ -1291,6 +1322,7 @@ task MongoM2FilterContaminationSplit {
         bamoutfile="~{d}{this_basename}.bamout.bam"
         touch "~{d}{bamoutfile}"
 
+        # 基于单倍型计算污染率
         if [[ "~{d}{this_has_contam}" == 'YES' ]]; then
           if (( $(echo "~{d}{this_contam_major} == 0.0"|bc -l) )); then
             this_hc_contamination="~{d}{this_contam_minor}"
@@ -1303,6 +1335,7 @@ task MongoM2FilterContaminationSplit {
 
         echo "~{d}{this_hc_contamination}" > "~{d}{this_basename}.hc_contam.txt"
 
+        # 选择最大的污染率
         if (( $(echo "~{d}{this_verifybam} > ~{d}{this_hc_contamination}"|bc -l) )); then
           this_max_contamination="~{d}{this_verifybam}"
         else
@@ -1311,6 +1344,7 @@ task MongoM2FilterContaminationSplit {
 
         echo "VerifyBam: ~{d}{this_verifybam}; HC: ~{d}{this_hc_contamination}; Max: ~{d}{this_max_contamination}"
 
+        # 过滤变异
         gatk --java-options "-Xmx2500m" FilterMutectCalls \
           -V "~{d}{this_raw_vcf}" \
           -R ~{ref_fasta} \
@@ -1324,13 +1358,15 @@ task MongoM2FilterContaminationSplit {
           --contamination-estimate "~{d}{this_max_contamination}"
 
         ~{"gatk IndexFeatureFile -I " + blacklisted_sites}
-
+        
+        # 黑名单过滤
         gatk --java-options "-Xmx2500m" VariantFiltration \
           -V filtered.vcf \
           -O "~{d}{this_basename}.vcf" \
           --apply-allele-specific-filters \
           ~{"--mask-name 'blacklisted_site' --mask " + blacklisted_sites}
 
+        # 拆分多等位基因
         echo "Now splitting multi-allelics..."
         gatk --java-options "-Xmx2500m" LeftAlignAndTrimVariants \
           -R ~{ref_fasta} \

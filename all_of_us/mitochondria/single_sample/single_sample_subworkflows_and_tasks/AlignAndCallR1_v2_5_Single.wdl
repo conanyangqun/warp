@@ -53,6 +53,7 @@ workflow AlignAndCallR1 {
     }
 
     if (use_haplotype_caller_nucdna) {
+        # 使用HC检出NUC区的变异
         call MongoTasks_Single.MongoHC as CallNucHCIntegrated {
             input:
                 input_bam = input_bam,
@@ -73,7 +74,9 @@ workflow AlignAndCallR1 {
                 n_cpu = n_cpu
         }
     }
+
     if (!use_haplotype_caller_nucdna) {
+        # 使用Mutect2检出NUC区的变异
         call MongoTasks_Single.MongoNucM2 as CallNucM2Integrated {
             input:
                 input_bam = input_bam,
@@ -103,7 +106,8 @@ workflow AlignAndCallR1 {
     }
 
     Int M2_mem = if mt_mean_coverage > 25000 then 14 else 7
-
+    
+    # 检出mtDNA区域的变异
     call MongoTasks_Single.MongoRunM2InitialFilterSplit as CallMt {
         input:
             sample_name = sample_name,
@@ -131,6 +135,7 @@ workflow AlignAndCallR1 {
             n_cpu = n_cpu
     }
 
+    # 根据mtDNA的变异评估污染情况
     call GetContamination {
         input:
             input_vcf = CallMt.vcf_for_haplochecker,
@@ -140,6 +145,7 @@ workflow AlignAndCallR1 {
             haplochecker_docker = haplochecker_docker
     }
 
+    # 基于污染情况重新过滤mtDNA变异
     call MongoTasks_Single.MongoM2FilterContaminationSplit as FilterContamination {
         input:
             raw_vcf = CallMt.filtered_vcf,
@@ -169,16 +175,19 @@ workflow AlignAndCallR1 {
     }
 
     output {
+        # 线粒体区域变异
         File out_vcf = FilterContamination.filtered_vcf
         File out_vcf_index = FilterContamination.filtered_vcf_idx
         File split_vcf = FilterContamination.split_vcf
         File split_vcf_index = FilterContamination.split_vcf_index
+        # NUC区变异
         File nuc_vcf = select_first([CallNucHCIntegrated.full_pass_vcf, CallNucM2Integrated.full_pass_vcf])
         File nuc_vcf_index = select_first([CallNucHCIntegrated.full_pass_vcf_index, CallNucM2Integrated.full_pass_vcf_index])
         File nuc_vcf_unfiltered = select_first([CallNucHCIntegrated.filtered_vcf, CallNucM2Integrated.filtered_vcf])
         File split_nuc_vcf = select_first([CallNucHCIntegrated.split_vcf, CallNucM2Integrated.split_vcf])
         File split_nuc_vcf_index = select_first([CallNucHCIntegrated.split_vcf_index, CallNucM2Integrated.split_vcf_index])
         Int nuc_variants_pass = select_first([CallNucHCIntegrated.post_filt_vars, CallNucM2Integrated.post_filt_vars])
+        # mtDNA单体型污染检查
         File input_vcf_for_haplochecker = CallMt.vcf_for_haplochecker
         File contamination_metrics = GetContamination.contamination_file
         String major_haplogroup = GetContamination.major_hg
@@ -224,7 +233,8 @@ task GetContamination {
 
         sed 's/\"//g' output > output-noquotes
         cp 'output-noquotes' "~{d}{this_basename}_output_noquotes"
-
+        
+        # 检查文件格式
         grep "SampleID" output-noquotes > headers
         FORMAT_ERROR="Bad contamination file format"
         if [ `awk '{print $2}' headers` != "Contamination" ]; then
@@ -244,6 +254,7 @@ task GetContamination {
         fi
 
         if [ "~{d}{this_mean_cov}" -gt 0 ] && [ "~{d}{this_vcf_nvar}" -gt 0 ]; then
+            # 平均覆盖度、变异数目都大于0时，提取分析结果
             grep -v "SampleID" output-noquotes > output-data
             awk -F "\t" '{print $2}' output-data > "~{d}{this_basename}.contamination.txt"
             awk -F "\t" '{print $6}' output-data > "~{d}{this_basename}.major_hg.txt"
@@ -256,9 +267,11 @@ task GetContamination {
             elif [ "~{d}{this_vcf_nvar}" -eq 0 ]; then
                 echo "Sample ~{sample_name} has no variants."
             else
+                # 两者都不为0，抛出异常
                 echo "Unsupported contamination exception for ~{sample_name}"; exit 1
             fi
-
+            
+            # 平均覆盖度或变异数目为0时，输出无污染结果
             echo "NO" > "~{d}{this_basename}.contamination.txt"
             echo "NONE" > "~{d}{this_basename}.major_hg.txt"
             echo "NONE" > "~{d}{this_basename}.minor_hg.txt"
