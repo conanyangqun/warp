@@ -350,6 +350,7 @@ task MongoSubsetBamToChrMAndRevertFUSE {
     }
 }
 
+# 创建自参考文件
 task MongoProduceSelfReference {
     # updated 220616 to output a warning for overlapping mtDNA variants and just output the count, along
     # with a filtering pipeline to remove duplicates and prevent downstream errors
@@ -426,9 +427,9 @@ task MongoProduceSelfReference {
         this_nonctrl_interval=out/"~{noncontrol_basename}.~{d}{this_samp_name}~{selfref_intervals_suffix}"
         this_ctrl_interval=out/control_region_shifted.chrM."~{d}{this_samp_name}~{selfref_intervals_suffix}"
 
-        this_vcf_bgz="~{d}{this_basename}.reversed.selfRef.homoplasmies.vcf.bgz"
-        this_vcf_filters_bgz="~{d}{this_basename}.reversed.withfilters.selfRef.homoplasmies.vcf.bgz"
-        this_vcf_shifted_bgz="~{d}{this_basename}.reversed.selfRef.shifted.homoplasmies.vcf.bgz"
+        this_vcf_bgz="~{d}{this_basename}.reversed.selfRef.homoplasmies.vcf.bgz" # 自参考坐标系下mtDNA的同质性变异
+        this_vcf_filters_bgz="~{d}{this_basename}.reversed.withfilters.selfRef.homoplasmies.vcf.bgz" # 自参考坐标系下mtDNA同质变异(带过滤信息)
+        this_vcf_shifted_bgz="~{d}{this_basename}.reversed.selfRef.shifted.homoplasmies.vcf.bgz" # 移位自参考坐标系下mtDNA同质变异
 
         # 把mtDNA.vcf压缩并索引
         bgzip -c "~{d}{this_mt_vcf}" > input_mt_vcf.gz && tabix input_mt_vcf.gz
@@ -491,6 +492,7 @@ task MongoProduceSelfReference {
         # 创建索引
         samtools faidx "~{d}{this_mt_fasta}"
 
+        ## 类似方法创建NUC的自参考序列
         # 提取不符合要求的NUC区变异
         Rscript --vanilla ~{variant_bounds_script} "~{d}{this_nuc_vcf}" internal_nuc.interval_list rejected_nuc.vcf
 
@@ -515,11 +517,12 @@ task MongoProduceSelfReference {
         
         Rscript --vanilla ~{fa_renaming_script} nuc_fasta.fasta internal_nuc.interval_list FALSE nuc_fasta_renamed.fasta FALSE
         samtools faidx nuc_fasta_renamed.fasta
-        bgzip -c ./intersected_vcfs/0000.vcf > filtered_nuc_vcf.gz && tabix filtered_nuc_vcf.gz # NUC区通过过滤的变异
+        # NUC区通过过滤的变异
+        bgzip -c ./intersected_vcfs/0000.vcf > filtered_nuc_vcf.gz && tabix filtered_nuc_vcf.gz
         bcftools consensus -f nuc_fasta_renamed.fasta -o nuc_fasta_lifted.fasta -c "~{d}{this_nuc_chain}" filtered_nuc_vcf.gz
         Rscript --vanilla ~{fa_renaming_script} nuc_fasta_lifted.fasta internal_nuc.interval_list TRUE "~{d}{this_nuc_only_fasta}" FALSE
 
-        # 合并mtDNA/NUC区域的参考基因组序列
+        # 合并mtDNA/NUC区域的自参考基因组序列
         cat "~{d}{this_nuc_only_fasta}" "~{d}{this_mt_fasta}" > "~{d}{this_nuc_mt_fasta}"
         #/usr/gitc/bwa index ~{d}{this_nuc_mt_fasta}
         java -Xmx1000m -jar /usr/gitc/picard.jar \
@@ -535,7 +538,7 @@ task MongoProduceSelfReference {
           OUTPUT="~{d}{this_basename_nuc}.dict"
         samtools faidx "~{d}{this_nuc_only_fasta}"
 
-        # 移动参考序列
+        # 创建移位后自参考序列
         echo "Now shifting the reference..."
         R --vanilla <<CODE
           full_fasta <- readLines("~{d}{this_mt_fasta}")
@@ -575,7 +578,7 @@ task MongoProduceSelfReference {
           OUTPUT="~{d}{this_shifted_basename}.dict"
         samtools faidx "~{d}{this_fasta_shifted}"
 
-        # 调整MT的interval为全长
+        # 调整mt区间文件到mt自参考序列坐标系
         echo "Now adjusting the MT interval list..."
         R --vanilla <<CODE
           intervals <- readLines("~{mt_interval_list}")
@@ -588,7 +591,7 @@ task MongoProduceSelfReference {
           writeLines(new_intervals, "~{d}{this_mt_intervals}")
         CODE
 
-        # 调整非控制区域区间
+        # 制作非控制区区间文件(自参考坐标系下)
         echo "Now shifting the noncontrol region..."
         java -jar /usr/gitc/picard.jar LiftOverIntervalList \
           I="~{non_control_region_interval_list}" \
@@ -596,7 +599,7 @@ task MongoProduceSelfReference {
           SD="~{d}{this_basename}.dict" \
           CHAIN="~{d}{this_mt_chain}"
 
-        # 移动控制区
+        # 制作控制区区间文件(移位后自参考坐标系下)
         echo "Now shifting the control region..."
         R --vanilla <<CODE
           full_intervals <- readLines("~{d}{this_nonctrl_interval}")
@@ -659,6 +662,7 @@ task MongoProduceSelfReference {
 
             return mt_lifted
 
+        # GRCh38,自参考,移位自参考三种坐标系下的mtDNA序列及链文件
         target = hl.ReferenceGenome("target_self", ['chrM'], {'chrM':fai_to_len("~{d}{this_mt_fasta}.fai")}, mt_contigs=['chrM'])
         source = hl.ReferenceGenome('mtGRCh38', ['chrM'], {'chrM':fai_to_len("~{mt_ref_fasta_index}")}, mt_contigs=['chrM'])
         target.add_sequence("~{d}{this_mt_fasta}", "~{d}{this_mt_fasta}.fai")
@@ -668,14 +672,17 @@ task MongoProduceSelfReference {
         shifted_target.add_sequence("~{d}{this_fasta_shifted}", "~{d}{this_fasta_shifted}.fai")
         target.add_liftover("~{d}{this_chain_fwd_shifted}", shifted_target)
 
+        # GRCh38坐标下mtDNA的同质变异
         mt_new = hl.import_vcf("~{d}{this_filt_vcf}", reference_genome='mtGRCh38').select_entries()
         check_vcf_integrity(mt_new)
-
+        
+        # 转换到自参考坐标系下
         mt_new_1 = mt_new.select_rows()
         mt_lifted_target = apply_conversion(mt_new_1, "target_self")
         check_vcf_integrity(mt_lifted_target)
         hl.export_vcf(mt_lifted_target, "~{d}{this_vcf_bgz}", tabix=True)
 
+        # 转换到自参考坐标系下并保留过滤信息
         mt_new_2 = mt_new.select_rows('filters')
         this_metadata = hl.get_vcf_metadata("~{d}{this_filt_vcf}")
         this_metadata = {'filter': this_metadata['filter']}
@@ -683,6 +690,7 @@ task MongoProduceSelfReference {
         check_vcf_integrity(mt_lifted_target_withfilter)
         hl.export_vcf(mt_lifted_target_withfilter, "~{d}{this_vcf_filters_bgz}", tabix=True, metadata=this_metadata)
 
+        # 转换到移位自参考坐标系下
         mt_lifted_shifted_target = apply_conversion(mt_lifted_target, "target_self_shifted", skip_flip=True)
         check_vcf_integrity(mt_lifted_shifted_target)
         hl.export_vcf(mt_lifted_shifted_target, "~{d}{this_vcf_shifted_bgz}", tabix=True)
@@ -690,6 +698,7 @@ task MongoProduceSelfReference {
     >>>
 
     output {
+        # 自参考
         File self_fasta = "out/~{sample_name}~{suffix}.fasta"
         File self_fasta_index = "out/~{sample_name}~{suffix}.fasta.fai"
         File self_dict = "out/~{sample_name}~{suffix}.dict"
@@ -709,7 +718,8 @@ task MongoProduceSelfReference {
         Int nuc_variants_dropped = read_int("out/~{sample_name}.nuc.removed.txt")
         Int mtdna_consensus_overlaps = read_int("out/~{sample_name}.mtdna_consensus_overlaps.txt")
         Int nuc_consensus_overlaps = read_int("out/~{sample_name}.nucdna_consensus_overlaps.txt")
-
+        
+        # 移位自参考
         File self_shifted_fasta = "out/~{sample_name}~{suffix}.shifted_by_~{n_shift}_bases.fasta"
         File self_shifted_fasta_index = "out/~{sample_name}~{suffix}.shifted_by_~{n_shift}_bases.fasta.fai"
         File self_shifted_dict = "out/~{sample_name}~{suffix}.shifted_by_~{n_shift}_bases.dict"
@@ -721,10 +731,12 @@ task MongoProduceSelfReference {
         File self_shifted_cat_fasta_index = "out/~{sample_name}~{suffix}.shifted_by_~{n_shift}_bases.cat.fasta.fai"
         File self_shifted_cat_dict = "out/~{sample_name}~{suffix}.shifted_by_~{n_shift}_bases.cat.dict"
 
+        # 区间文件
         File lifted_mt_intervals = "out/~{mt_intervals_basename}.~{sample_name}~{selfref_intervals_suffix}"
         File lifted_noncontrol_intervals = "out/~{noncontrol_basename}.~{sample_name}~{selfref_intervals_suffix}"
         File lifted_control_intervals = "out/control_region_shifted.chrM.~{sample_name}~{selfref_intervals_suffix}"
 
+        # mtDNA同质变异在不同参考坐标下的文件
         File reversed_hom_vcf = "out/~{sample_name}~{suffix}.reversed.selfRef.homoplasmies.vcf.bgz"
         File reversed_hom_vcf_idx = "out/~{sample_name}~{suffix}.reversed.selfRef.homoplasmies.vcf.bgz.tbi"
         File reversed_hom_filters_vcf = "out/~{sample_name}~{suffix}.reversed.withfilters.selfRef.homoplasmies.vcf.bgz"

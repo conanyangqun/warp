@@ -69,7 +69,7 @@ workflow ProduceSelfReferenceFiles {
         String ucsc_docker
     }
 
-    # 创建参考文件
+    # 创建自参考文件
     call MongoTasks_Single.MongoProduceSelfReference as ProduceSelfReference {
         input:
             input_mt_vcf = mtdna_variants,
